@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 const scope = {
   exports: {},
   atob, btoa, crypto: webcrypto, TextEncoder, TextDecoder,
-  Request, Response, Headers, URL, Date, Object, Uint8Array,
+  Request, Response, Headers, URL, URLSearchParams, Date, Object, Uint8Array,
 };
 vm.runInNewContext(ts.transpileModule(readFileSync("lib/github-owner-auth.ts", "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -26,7 +26,8 @@ const env = {
 const mock = async (url, options) => {
   if (url === "https://github.com/login/oauth/access_token") {
     assert.equal(options.method, "POST");
-    const body = JSON.parse(options.body);
+    assert.equal(options.headers["Content-Type"], "application/x-www-form-urlencoded");
+    const body = Object.fromEntries(new URLSearchParams(options.body));
     assert.equal(body.client_id, env.GITHUB_CLIENT_ID);
     assert.equal(body.client_secret, env.GITHUB_CLIENT_SECRET);
     assert.match(body.code_verifier, /^[A-Za-z0-9_-]{43,128}$/);
