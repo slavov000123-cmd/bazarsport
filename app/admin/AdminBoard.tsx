@@ -31,10 +31,13 @@ const shapeTime = (input: string) => input && Number.isFinite(Date.parse(input))
 const field = "w-full rounded-xl border border-white/10 bg-[#141d1d] px-3 py-2.5 text-sm text-white outline-none placeholder:text-white/30 focus:border-lime-400";
 const label = "text-xs font-medium uppercase tracking-wider text-white/50";
 
+const visibleTabs = [["draft", "Чакащи одобрение"], ["published", "Публикувани"]] as const;
+type VisibleStatus = typeof visibleTabs[number][0];
+
 export default function AdminBoard({ owner }: { owner: string }) {
   const [records, setRecords] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState("draft");
+  const [tab, setTab] = useState<VisibleStatus>("draft");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [decisionError, setDecisionError] = useState<{ id: string; message: string } | null>(null);
@@ -47,7 +50,7 @@ export default function AdminBoard({ owner }: { owner: string }) {
       const res = await fetch("/api/drafts", { cache: "no-store" });
       const data = await res.json() as { entries: Entry[]; error?: string };
       if (!res.ok) throw Error(data.error || "Грешка при зареждане.");
-      setRecords(data.entries);
+      setRecords(data.entries.filter(entry => visibleTabs.some(([status]) => status === entry.status)));
     } catch (e) { setError(e instanceof Error ? e.message : "Грешка."); }
     finally { setLoading(false); }
   }, []);
@@ -131,9 +134,9 @@ export default function AdminBoard({ owner }: { owner: string }) {
             {showForm ? "Затвори формата" : "＋ Нова чернова"}
           </button>
         </div>
-        <nav className="mt-5 flex gap-5 text-sm text-lime-300"><a href="/results/">Резултати</a><a href="/statistics/">Статистика и ROI</a></nav><div className="mt-7 grid grid-cols-2 gap-3 md:grid-cols-4">
+        <nav className="mt-5 flex gap-5 text-sm text-lime-300"><a href="/results/">Резултати</a><a href="/statistics/">Статистика и ROI</a></nav><div className="mt-7 grid grid-cols-2 gap-3 md:grid-cols-3">
           {[["Чакащи одобрение", records.filter(r => r.status === "draft").length], ["Публикувани", records.filter(r => r.status === "published").length],
-          ["Отхвърлени", records.filter(r => r.status === "rejected").length], ["Автоматично публикувани", "0"]].map(([name,value]) =>
+          ["Автоматично публикувани", "0"]].map(([name,value]) =>
             <div key={name} className="rounded-2xl border border-white/10 bg-[#101818] p-4">
               <div className="text-3xl font-black text-lime-300">{value}</div><div className="mt-1 text-xs text-white/50">{name}</div>
             </div>)}
@@ -195,13 +198,13 @@ export default function AdminBoard({ owner }: { owner: string }) {
           <div className="mt-6 flex flex-wrap gap-3"><button disabled={Boolean(busy)} className="rounded-xl bg-lime-400 px-5 py-3 text-sm font-bold text-black disabled:opacity-40" onClick={submit}>{busy==="save"?"Запазване...":"Запази като чернова"}</button><button className="rounded-xl border border-white/20 px-5 py-3 text-sm" onClick={()=>{setShowForm(false);setEditId(null)}}>Отказ</button></div>
         </section>}
         <div className="mt-9 flex flex-wrap gap-2 border-b border-white/10 pb-4">
-          {[["draft","Чакащи одобрение"],["published","Публикувани"],["rejected","Отхвърлени"]].map(([value,name]) =>
+          {visibleTabs.map(([value,name]) =>
             <button key={value} onClick={()=>setTab(value)} className={"rounded-full px-4 py-2 text-sm "+(tab===value?"bg-lime-400 font-bold text-black":"bg-[#162020] text-white/60 hover:text-white")}>{name} · {records.filter(r=>r.status===value).length}</button>)}
           <button className="ml-auto text-xs text-white/50 underline underline-offset-4" onClick={()=>void refresh()}>Обнови</button>
         </div>
         {loading ? <p className="mt-8 text-white/50">Зареждане...</p> : !recordsByStatus.length ? <div className="mt-7 rounded-2xl border border-dashed border-white/15 p-10 text-center"><div className="text-3xl">◎</div><h2 className="mt-3 text-lg font-bold">Няма записи в тази категория</h2><p className="mt-1 text-sm text-white/45">AI черновите ще се показват тук след свързване на редакционния плъгин.</p></div> :
           <div className="mt-5 grid gap-4">{recordsByStatus.map(r=><article key={r.id} className="rounded-2xl border border-white/10 bg-[#101818] p-5">
-            <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-wider text-lime-400">{r.kind==="result"?("ПРОВЕРКА НА РЕЗУЛТАТ · "+(records.find(p=>p.id===(r.payload as ResultData).predictionId)?categoryLabel((records.find(p=>p.id===(r.payload as ResultData).predictionId)!.payload as PredictionData).category):"")):((r.payload as PredictionData).category==="elite"?"🎯 CORNER HUNTER":"⚡ BET STRIKE")}</p><h3 className="mt-1 text-xl font-extrabold">{r.title}</h3><p className="mt-1 text-xs text-white/40">Добавено: {bgTime(r.createdAt)} · {r.status==="draft"?"Само за теб":r.status==="published"?"Публикувано":"Отхвърлено"}</p></div><span className={"rounded-full border px-3 py-1 text-xs font-bold "+(r.status==="draft"?"border-amber-400/30 text-amber-200":r.status==="published"?"border-lime-400/30 text-lime-300":"border-white/20 text-white/50")}>{r.status==="draft"?"ЧЕРНОВА":r.status==="published"?"ПУБЛИКУВАНО":"ОТХВЪРЛЕНО"}</span></div>
+            <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-wider text-lime-400">{r.kind==="result"?("ПРОВЕРКА НА РЕЗУЛТАТ · "+(records.find(p=>p.id===(r.payload as ResultData).predictionId)?categoryLabel((records.find(p=>p.id===(r.payload as ResultData).predictionId)!.payload as PredictionData).category):"")):((r.payload as PredictionData).category==="elite"?"🎯 CORNER HUNTER":"⚡ BET STRIKE")}</p><h3 className="mt-1 text-xl font-extrabold">{r.title}</h3><p className="mt-1 text-xs text-white/40">Добавено: {bgTime(r.createdAt)} · {r.status==="draft"?"Само за теб":"Публикувано"}</p></div><span className={"rounded-full border px-3 py-1 text-xs font-bold "+(r.status==="draft"?"border-amber-400/30 text-amber-200":"border-lime-400/30 text-lime-300")}>{r.status==="draft"?"ЧЕРНОВА":"ПУБЛИКУВАНО"}</span></div>
             {r.kind==="prediction" ? <div className="mt-4 space-y-3">{(r.payload as PredictionData).selections?.map((s,i)=><div key={i} className="rounded-xl bg-black/20 p-3 text-sm">
               <div className="flex flex-wrap justify-between gap-2"><b>{s.home} — {s.away}</b><b className="text-lime-300">@{s.odds}</b></div>
               <p className="mt-1 text-white/65">{s.market} · {s.choice}</p>
