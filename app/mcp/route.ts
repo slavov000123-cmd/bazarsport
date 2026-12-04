@@ -2,9 +2,21 @@ import { NextRequest, NextResponse } from "next/server";
 import { createDraft, publicReport, readEntries, type EntryInput, type PredictionPayload, type ResultPayload } from "@/lib/editorial";
 import { ownerFromRequest } from "@/lib/owner";
 
+import {databaseBackup} from '@/lib/database-backup';
+import {listManaged, updatePrediction, archiveEntries, setResult, publishPrediction, restoreOperation} from '@/lib/admin-management';
 export const dynamic = "force-dynamic";
 
+const managementTools = [
+ {name:'export_database_backup',description:'Owner-only full consistent original database backup with schema, all tables and SHA-256. Save privately and verify restore before reset/delete. Never publish backup contents to GitHub.',inputSchema:{type:'object',properties:{}}},
+ {name:'list_predictions',description:'Owner-only active predictions and results, including drafts. Read only.',inputSchema:{type:'object',properties:{}}},
+ {name:'update_prediction',description:'Owner-only edit of an existing prediction or result. Keeps publication status and writes an audit record.',inputSchema:{type:'object',required:['id','input'],properties:{id:{type:'string'},input:{type:'object',required:['kind','title','payload'],properties:{kind:{type:'string',enum:['prediction','result']},title:{type:'string'},payload:{type:'object',additionalProperties:true}}}}}},
+ ...['delete_prediction','delete_result','reset_statistics'].map(name=>({name,description:'Owner only. First call previews affected records without changing data. Before execution, download a fresh full backup from backupUrl, verify restoration and obtain explicit owner confirmation. Supply the returned exact confirmation and backupSha256 with restoreVerified=true only after that verification. Reset archives records before the Sofia date and preserves newer publications and their parents. All removals are reversible and audited.',annotations:{destructiveHint:true},inputSchema:{type:'object',required:name==='reset_statistics'?['before']:['id'],properties:{id:{type:'string'},before:{type:'string',description:'Exclusive Sofia date, e.g. 2026-12-04; publications on or after it are preserved.'},backupSha256:{type:'string'},confirmation:{type:'string'},restoreVerified:{type:'boolean'}}}})),
+ {name:'set_result',description:'Owner-only explicit confirmation of WIN/LOSS/VOID for a published prediction. Changes result and recalculates statistics; never infer or invent an outcome. Requires ownerConfirmed=true.',inputSchema:{type:'object',required:['predictionId','outcome','ownerConfirmed'],properties:{predictionId:{type:'string'},outcome:{type:'string',enum:['WIN','LOSS','VOID']},ownerConfirmed:{type:'boolean'}}}},
+ {name:'publish_prediction',description:'Publish an existing draft only with explicit owner approval, never automatically.',inputSchema:{type:'object',required:['id','ownerConfirmed'],properties:{id:{type:'string'},ownerConfirmed:{type:'boolean'}}}},
+ {name:'restore_admin_operation',description:'Owner-only restore of an archived deletion/reset operation without overwriting later edits.',inputSchema:{type:'object',required:['operationId'],properties:{operationId:{type:'string'}}}},
+];
 const tools = [
+ ...managementTools,
   {
     name: "create_prediction_draft",
     description: "Save an UNPUBLISHED BAZARSPORT BET STRIKE or CORNER HUNTER prediction draft for Ivaylo to review. Never invent fixtures, odds, sources or kickoff times. CORNER HUNTER accepts oddsSource=owner_slip without odds URLs; fixture existence and correct kickoff require fixtureVerified, fixtureCheckedAt and at least one reliable fixtureSources URL. No historical corner statistics are required to create or approve a prediction. Unknown fields may be empty; incomplete drafts remain unpublished. BET STRIKE requires two independent odds URLs. This tool cannot publish.",
@@ -60,6 +72,17 @@ export async function POST(request: NextRequest) {
   const args = message.params?.arguments || {};
   try {
     switch (message.params?.name) {
+      case 'export_database_backup': return respond(id,toolText(await databaseBackup()));
+      case 'list_predictions': return respond(id,toolText(await listManaged()));
+      case 'update_prediction': return respond(id,toolText(await updatePrediction(String(args.id||''),args.input as EntryInput,owner)));
+      case 'set_result':
+        if(args.ownerConfirmed!==true) throw Error('Изисква се потвърден от собственика резултат.');
+        return respond(id,toolText(await setResult(String(args.predictionId||''),String(args.outcome||''),owner)));
+      case 'publish_prediction': return respond(id,toolText(await publishPrediction(String(args.id||''),owner,args.ownerConfirmed===true)));
+      case 'delete_prediction': case 'delete_result': case 'reset_statistics':
+        return respond(id,toolText(await archiveEntries({id:String(args.id||''),kind:message.params.name==='delete_result'?'result':'prediction',before:message.params.name==='reset_statistics'?String(args.before||''):undefined,backupSha256:String(args.backupSha256||''),confirmation:String(args.confirmation||''),restoreVerified:args.restoreVerified===true},owner)));
+      case 'restore_admin_operation': return respond(id,toolText(await restoreOperation(String(args.operationId||''),owner)));
+
       case "create_prediction_draft": {
         const input: EntryInput = { kind: "prediction", title: String(args.title || ""), payload: {
           category: args.category, analysis: args.analysis, risk: args.risk, selections: args.selections,
