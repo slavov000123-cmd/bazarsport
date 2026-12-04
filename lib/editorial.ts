@@ -122,7 +122,7 @@ export async function readEntries(status?: string) {
   return rows.map((r) => presentEntry({ ...r, payload: JSON.parse(r.payload) }));
 }
 
-function validateStoredInput(input: EntryInput) {
+export function validateStoredInput(input: EntryInput) {
  if (!input || !["prediction","result"].includes(input.kind) || typeof input.title!=="string" || !input.title.trim() || !input.payload || typeof input.payload!=="object") throw Error("Невалиден формат на черновата.");
  if (JSON.stringify(input).length > 2_100_000) throw Error("Черновата е прекалено голяма.");
  if (input.kind === "prediction") {
