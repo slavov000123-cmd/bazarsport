@@ -27,6 +27,8 @@ const mock = async (url, options) => {
   if (url === "https://github.com/login/oauth/access_token") {
     assert.equal(options.method, "POST");
     assert.equal(options.headers["Content-Type"], "application/x-www-form-urlencoded");
+    assert.equal(typeof options.body, "string");
+    assert.equal(options.redirect, "manual");
     const body = Object.fromEntries(new URLSearchParams(options.body));
     assert.equal(body.client_id, env.GITHUB_CLIENT_ID);
     assert.equal(body.client_secret, env.GITHUB_CLIENT_SECRET);
@@ -36,6 +38,7 @@ const mock = async (url, options) => {
   }
   if (url === "https://api.github.com/user") {
     assert.equal(options.headers.Authorization, "Bearer access-token");
+    assert.equal(options.redirect, "manual");
     return new Response(JSON.stringify({ id: 334568071, login: "slavov000123-cmd" }));
   }
   throw new Error("Unexpected fetch: " + url);
@@ -144,3 +147,22 @@ for (const [response, expected] of [
 }
 assert.equal(await wrong.text(), "Authentication denied (owner_mismatch)");
 console.log("PASS: callback diagnostics contain only fixed failure categories");
+
+for (const [fetcher, phase] of [
+  [async () => { throw new Error("private exception text"); }, "token_exchange"],
+  [async () => new Response("<html>private upstream text</html>"), "token_decode"],
+  [async () => new Response("null"), "token_response"],
+  [async () => new Response(null, { status: 302, headers: { Location: "https://example.test/" } }), "token_http"],
+  [async (url, options) => {
+    if (url.endsWith("/access_token")) return mock(url, options);
+    throw new Error("private exception text");
+  }, "owner_lookup"],
+  [async (url, options) => url.endsWith("/access_token") ? mock(url, options)
+    : new Response("<html>private upstream text</html>"), "owner_decode"],
+]) {
+  const result = await githubOwnerGateway(new Request(callback, { headers: { Cookie: oauthCookie } }), env, fetcher);
+  assert.equal(result.status, 403);
+  assert.equal(await result.text(), "Authentication denied (" + phase + ")");
+  assert.equal(result.headers.get("set-cookie"), null);
+}
+console.log("PASS: staged callback diagnostics preserve fail-closed behavior on network and parse errors");

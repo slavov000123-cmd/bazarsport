@@ -91,7 +91,10 @@ function redirect(destination: string): Response {
     status: 302, headers: { Location: destination, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
   });
 }
-function callbackDenied(stage: "flow" | "token_http" | "token_response" | "owner_http" | "owner_mismatch" | "exception"): Response {
+type OAuthFailure = "flow" | "token_exchange" | "token_http" | "token_decode" |
+  "token_response" | "owner_lookup" | "owner_http" | "owner_decode" | "owner_mismatch" |
+  "session_issue";
+function callbackDenied(stage: OAuthFailure): Response {
   // Fixed categories only. Never log codes, state, cookies, tokens, secrets, or profile data.
   console.warn("[bazarsport-staging] GitHub OAuth callback denied:", stage);
   return new Response("Authentication denied (" + stage + ")", {
@@ -117,7 +120,7 @@ function denied(): Response {
 export async function githubOwnerGateway(
   request: Request,
   env: GitHubAuthEnv,
-  fetcher: Fetcher = fetch,
+  fetcher: Fetcher = (input, init) => globalThis.fetch(input, init),
 ): Promise<Request | Response> {
   if (!configurationValid(env)) return new Response("Authentication is not configured", { status: 503 });
   const origin = env.GITHUB_AUTH_ORIGIN!;
@@ -161,6 +164,7 @@ export async function githubOwnerGateway(
     if (!flow || flow.kind !== "flow" || !receivedState || flow.state !== receivedState ||
         !code || !/^[A-Za-z0-9_-]{1,256}$/.test(code) ||
         !/^[A-Za-z0-9_-]{43,128}$/.test(flow.verifier)) return callbackDenied("flow");
+    let phase: OAuthFailure = "token_exchange";
     try {
       const tokenResponse = await fetcher("https://github.com/login/oauth/access_token", {
         method: "POST",
@@ -169,24 +173,28 @@ export async function githubOwnerGateway(
           client_id: env.GITHUB_CLIENT_ID!,
           client_secret: env.GITHUB_CLIENT_SECRET!,
           code, redirect_uri: callback, code_verifier: flow.verifier,
-        }),
-        redirect: "error",
+        }).toString(),
+        redirect: "manual",
       });
       if (!tokenResponse.ok) return callbackDenied("token_http");
+      phase = "token_decode";
       const tokenInfo: { access_token?: unknown; token_type?: unknown; error?: unknown } = await tokenResponse.json();
-      if (tokenInfo.error || typeof tokenInfo.access_token !== "string" || !tokenInfo.access_token ||
+      if (!tokenInfo || tokenInfo.error || typeof tokenInfo.access_token !== "string" || !tokenInfo.access_token ||
           String(tokenInfo.token_type).toLowerCase() !== "bearer") return callbackDenied("token_response");
+      phase = "owner_lookup";
       const userResponse = await fetcher("https://api.github.com/user", {
         headers: {
           Authorization: "Bearer " + tokenInfo.access_token,
           Accept: "application/vnd.github+json",
           "User-Agent": "BAZARSPORT-Staging",
         },
-        redirect: "error",
+        redirect: "manual",
       });
       if (!userResponse.ok) return callbackDenied("owner_http");
+      phase = "owner_decode";
       const user: { id?: unknown } = await userResponse.json();
-      if (!Number.isSafeInteger(user.id) || String(user.id) !== env.GITHUB_OWNER_ID) return callbackDenied("owner_mismatch");
+      if (!user || !Number.isSafeInteger(user.id) || String(user.id) !== env.GITHUB_OWNER_ID) return callbackDenied("owner_mismatch");
+      phase = "session_issue";
       const session: Session = {
         version: 1, kind: "session", sub: env.GITHUB_OWNER_ID!,
         exp: Math.floor(Date.now() / 1000) + sessionLifetime,
@@ -195,7 +203,7 @@ export async function githubOwnerGateway(
       response.headers.append("Set-Cookie", setCookie(flowCookie, "", 0));
       response.headers.append("Set-Cookie", setCookie(sessionCookie, await sign(session, secret), sessionLifetime));
       return response;
-    } catch { return callbackDenied("exception"); }
+    } catch { return callbackDenied(phase); }
   }
 
   if (url.pathname === "/signout-with-chatgpt") {
