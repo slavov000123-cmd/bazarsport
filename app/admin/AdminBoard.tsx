@@ -73,11 +73,11 @@ export default function AdminBoard({ owner }: { owner: string }) {
     try { await manage({action:'set_result',id:r.id,outcome}); await refresh(); feedback('Потвърден '+outcome+'. Статистиката е преизчислена.'); }
     catch(e) {feedback(e instanceof Error?e.message:'Грешка.',true);} finally {setBusy('');}
   };
-  const remove = async (r?:Entry) => {
-    if(!confirm(r?'Да премахна този запис от активните данни?':'Да изчистя записите ПРЕДИ 04.12.2026? По-новите публикации ще се запазят.')) return;
+  const remove = async (r:Entry) => {
+    if(!confirm('Да премахна „'+r.title+'“'+(r.kind==='prediction'?' и свързаните му резултати':'')+' от активните данни?')) return;
     setBusy('maintenance');
     try {
-      const args=r?{action:'delete',id:r.id,kind:r.kind}:{action:'reset',before:'2026-12-04'};
+      const args={action:'delete',id:r.id,kind:r.kind};
       const preview=await manage(args);
       const res=await fetch('/api/admin/backup',{cache:'no-store'}); if(!res.ok) throw Error('Архивът не е създаден.');
       const backup=await res.json() as {sha256:string}; if(backup.sha256!==preview.backupSha256) throw Error('Данните са променени. Опитай отново с нов архив.');
@@ -165,7 +165,7 @@ export default function AdminBoard({ owner }: { owner: string }) {
             {showForm ? "Затвори формата" : "＋ Нова чернова"}
           </button>
         </div>
-        <div className="mt-5 flex flex-wrap gap-3"><a className="rounded-xl border border-white/20 px-4 py-3 text-sm" href="/api/admin/backup">Изтегли пълен архив</a><button disabled={Boolean(busy)} className="rounded-xl border border-red-400/40 px-4 py-3 text-sm text-red-200" onClick={()=>void remove()}>Изчисти всички преди 04.12.2026</button>{lastOperation && <button className="rounded-xl border px-4 py-3 text-sm" disabled={Boolean(busy)} onClick={()=>void undo()}>Възстанови последното изчистване</button>}</div>
+        <div className="mt-5 flex flex-wrap gap-3"><a className="rounded-xl border border-white/20 px-4 py-3 text-sm" href="/api/admin/backup">Изтегли пълен архив</a>{lastOperation && <button className="rounded-xl border px-4 py-3 text-sm" disabled={Boolean(busy)} onClick={()=>void undo()}>Възстанови последното изтриване</button>}</div>
         <nav className="mt-5 flex gap-5 text-sm text-lime-300"><a href="/results/">Резултати</a><a href="/statistics/">Статистика и ROI</a></nav><div className="mt-7 grid grid-cols-2 gap-3 md:grid-cols-3">
           {[["Чакащи одобрение", records.filter(r => r.status === "draft").length], ["Публикувани", records.filter(r => r.status === "published").length],
           ["Автоматично публикувани", "0"]].map(([name,value]) =>
