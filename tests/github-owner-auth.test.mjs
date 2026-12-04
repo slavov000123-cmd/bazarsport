@@ -130,3 +130,17 @@ assert.equal((await githubOwnerGateway(new Request(base + "/signout-with-chatgpt
 const sameOrigin = await githubOwnerGateway(new Request(base + "/api/drafts", { method: "POST", headers: { Origin: base, Cookie: sessionCookie } }), env, mock);
 assert.equal(sameOrigin.headers.get("oai-authenticated-user-id"), "github:334568071");
 console.log("PASS: same-origin mutations only; GET logout cannot clear the session");
+
+// Callback diagnostics expose fixed categories only, never provider content or credentials.
+for (const [response, expected] of [
+  [new Response(JSON.stringify({ error: "private-provider-error", access_token: "sensitive-token" })), "token_response"],
+  [new Response("private-provider-error", { status: 401 }), "token_http"],
+]) {
+  const result = await githubOwnerGateway(new Request(callback, { headers: { Cookie: oauthCookie } }), env, async () => response);
+  assert.equal(result.status, 403);
+  assert.equal(await result.text(), "Authentication denied (" + expected + ")");
+  assert.equal(result.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(result.headers.get("cache-control"), "no-store");
+}
+assert.equal(await wrong.text(), "Authentication denied (owner_mismatch)");
+console.log("PASS: callback diagnostics contain only fixed failure categories");

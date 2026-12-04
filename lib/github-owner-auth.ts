@@ -94,7 +94,15 @@ function redirect(destination: string): Response {
 function callbackDenied(stage: "flow" | "token_http" | "token_response" | "owner_http" | "owner_mismatch" | "exception"): Response {
   // Fixed categories only. Never log codes, state, cookies, tokens, secrets, or profile data.
   console.warn("[bazarsport-staging] GitHub OAuth callback denied:", stage);
-  return denied();
+  return new Response("Authentication denied (" + stage + ")", {
+    status: 403,
+    headers: {
+      "Cache-Control": "no-store",
+      "Content-Type": "text/plain; charset=utf-8",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
 }
 function denied(): Response {
   return new Response("Authentication denied", {
