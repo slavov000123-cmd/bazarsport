@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 // Explicitly isolated staging deployment. Production bazarsport.eu is never
-// configured here and this command cannot attach routes or public URLs.
+// configured here. Only the staging workers.dev URL is enabled; custom routes stay forbidden.
 const configPath = 'dist/server/wrangler.json';
 const config = JSON.parse(readFileSync(configPath, 'utf8'));
 
@@ -14,8 +14,8 @@ if (config.name !== 'bazarsport-staging' ||
     config.d1_databases[0].binding !== 'DB' ||
     config.d1_databases[0].database_id !== '660089ce-a295-4f89-b863-8d335d02ac69' ||
     config.routes?.length || config.route || config.custom_domains?.length ||
-    config.workers_dev !== false || config.preview_urls !== false) {
-  throw new Error('Refusing deployment: expected isolated private BAZARSPORT staging build. Run npm run build:staging.');
+    config.workers_dev !== true || config.preview_urls !== false) {
+  throw new Error('Refusing deployment: expected isolated BAZARSPORT staging build. Run npm run build:staging.');
 }
 const args = process.argv.slice(2);
 if (args.length !== 1 || !['--dry-run', '--release'].includes(args[0])) {
