@@ -31,10 +31,14 @@ const shapeTime = (input: string) => input && Number.isFinite(Date.parse(input))
 const field = "w-full rounded-xl border border-white/10 bg-[#141d1d] px-3 py-2.5 text-sm text-white outline-none placeholder:text-white/30 focus:border-lime-400";
 const label = "text-xs font-medium uppercase tracking-wider text-white/50";
 
+const visibleTabs = [["draft", "Чакащи одобрение"], ["published", "Публикувани"]] as const;
+type VisibleStatus = typeof visibleTabs[number][0];
+
 export default function AdminBoard({ owner }: { owner: string }) {
+  const [lastOperation,setLastOperation] = useState("");
   const [records, setRecords] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState("draft");
+  const [tab, setTab] = useState<VisibleStatus>("draft");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [decisionError, setDecisionError] = useState<{ id: string; message: string } | null>(null);
@@ -47,7 +51,7 @@ export default function AdminBoard({ owner }: { owner: string }) {
       const res = await fetch("/api/drafts", { cache: "no-store" });
       const data = await res.json() as { entries: Entry[]; error?: string };
       if (!res.ok) throw Error(data.error || "Грешка при зареждане.");
-      setRecords(data.entries);
+      setRecords(data.entries.filter(entry => visibleTabs.some(([status]) => status === entry.status)));
     } catch (e) { setError(e instanceof Error ? e.message : "Грешка."); }
     finally { setLoading(false); }
   }, []);
@@ -60,6 +64,36 @@ export default function AdminBoard({ owner }: { owner: string }) {
     const p = form.payload as PredictionData;
     updatePayload({ selections: p.selections.map((s,i) => i === index ? { ...s, ...change } : s) });
   };
+  const manage = async (args:Record<string,unknown>) => {
+    const res=await fetch('/api/admin/manage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args)});
+    const data=await res.json() as {error?:string;requiresConfirmation?:boolean;confirmation:string;backupSha256:string;count:number;archived:number;restored:number;operationId?:string}; if(!res.ok) throw Error(data.error||'Неуспешна промяна.'); return data;
+  };
+  const quickResult = async (r:Entry,outcome:string) => {
+    setBusy(r.id);
+    try { await manage({action:'set_result',id:r.id,outcome}); await refresh(); feedback('Потвърден '+outcome+'. Статистиката е преизчислена.'); }
+    catch(e) {feedback(e instanceof Error?e.message:'Грешка.',true);} finally {setBusy('');}
+  };
+  const remove = async (r:Entry) => {
+    if(!confirm('Да премахна „'+r.title+'“'+(r.kind==='prediction'?' и свързаните му резултати':'')+' от активните данни?')) return;
+    setBusy('maintenance');
+    try {
+      const args={action:'delete',id:r.id,kind:r.kind};
+      const preview=await manage(args);
+      const res=await fetch('/api/admin/backup',{cache:'no-store'}); if(!res.ok) throw Error('Архивът не е създаден.');
+      const backup=await res.json() as {sha256:string}; if(backup.sha256!==preview.backupSha256) throw Error('Данните са променени. Опитай отново с нов архив.');
+      const url=URL.createObjectURL(new Blob([JSON.stringify(backup)],{type:'application/json'}));
+      const a=document.createElement('a');a.href=url;a.download='bazarsport-backup-'+Date.now()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);
+      if(!confirm('Архивът е подготвен за изтегляне. Продължи само ако е запазен и възстановяването му е проверено. Потвърждаваш ли това? Засегнати записи: '+preview.count)) return;
+      if(prompt('Второ потвърждение. Напиши точно: '+preview.confirmation)!==preview.confirmation) return;
+      const done=await manage({...args,backupSha256:backup.sha256,confirmation:preview.confirmation,restoreVerified:true});
+      if(done.requiresConfirmation) throw Error('Данните са променени. Изисква се нов архив.');
+      setLastOperation(done.operationId||''); await refresh();feedback('Премахнати от активните данни: '+done.archived+'. Архивът и одитът са запазени.');
+    } catch(e) {feedback(e instanceof Error?e.message:'Грешка.',true);} finally {setBusy('');}
+  };
+  const undo = async () => {
+    setBusy('maintenance');try {const result=await manage({action:'restore',operationId:lastOperation});await refresh();feedback('Възстановени записи: '+result.restored);setLastOperation('');}
+    catch(e){feedback(e instanceof Error?e.message:'Грешка.',true);}finally{setBusy('');}
+  };
   const submit = async () => {
     setBusy("save"); setError(""); setSuccess("");
     try {
@@ -68,9 +102,9 @@ export default function AdminBoard({ owner }: { owner: string }) {
         const data = payload.payload as PredictionData;
         data.selections = data.selections.map(s => ({ ...s, kickoff: shapeTime(s.kickoff), oddsCheckedAt: shapeTime(s.oddsCheckedAt) }));
       } else { const data = payload.payload as ResultData; data.checkedAt = shapeTime(data.checkedAt); }
-      const res = await fetch(editId ? "/api/drafts/" + editId : "/api/drafts", {
-        method: editId ? "PATCH" : "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+      const res = await fetch(editId ? "/api/admin/manage" : "/api/drafts", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(editId?{action:"update",id:editId,input:payload}:payload),
       });
       const response = await res.json() as { error?: string; validation?: string[] };
       if (!res.ok) throw Error(response.error || "Не може да се запише.");
@@ -78,7 +112,7 @@ export default function AdminBoard({ owner }: { owner: string }) {
       await refresh();
       feedback(response.validation?.length
         ? "Черновата е запазена. Преди публикуване попълни липсващите проверки."
-        : "Черновата е запазена и очаква твоето одобрение.");
+        : "Промените са запазени. Новите чернови очакват одобрение.");
     } catch (e) { feedback(e instanceof Error ? e.message : "Грешка при запис.", true); }
     finally { setBusy(""); }
   };
@@ -125,15 +159,16 @@ export default function AdminBoard({ owner }: { owner: string }) {
           <div>
             <p className="text-xs font-semibold tracking-[0.22em] text-lime-400">ЧАСТЕН РЕДАКЦИОНЕН ЦЕНТЪР</p>
             <h1 className="mt-2 text-4xl font-black tracking-tight sm:text-5xl">Ти решаваш.<br/><span className="text-lime-400">AI подготвя.</span></h1>
-            <p className="mt-3 max-w-xl text-sm leading-6 text-white/60">Здравей, {owner}. Преглеждаш проверките, редактираш предложенията и само ти можеш да публикуваш. AI няма бутон за публикуване.</p>
+            <p className="mt-3 max-w-xl text-sm leading-6 text-white/60">Здравей, {owner}. Преглеждаш проверките, редактираш предложенията и само ти можеш да публикуваш. Свързаната интеграция изпълнява административни действия само по твое изрично указание.</p>
           </div>
           <button onClick={() => { setForm(emptyForm()); setEditId(null); setShowForm(s => !s); }} className="rounded-xl bg-lime-400 px-5 py-3 text-sm font-extrabold text-[#10200b] hover:bg-lime-300">
             {showForm ? "Затвори формата" : "＋ Нова чернова"}
           </button>
         </div>
-        <nav className="mt-5 flex gap-5 text-sm text-lime-300"><a href="/results/">Резултати</a><a href="/statistics/">Статистика и ROI</a></nav><div className="mt-7 grid grid-cols-2 gap-3 md:grid-cols-4">
+        <div className="mt-5 flex flex-wrap gap-3"><a className="rounded-xl border border-white/20 px-4 py-3 text-sm" href="/api/admin/backup">Изтегли пълен архив</a>{lastOperation && <button className="rounded-xl border px-4 py-3 text-sm" disabled={Boolean(busy)} onClick={()=>void undo()}>Възстанови последното изтриване</button>}</div>
+        <nav className="mt-5 flex gap-5 text-sm text-lime-300"><a href="/results/">Резултати</a><a href="/statistics/">Статистика и ROI</a></nav><div className="mt-7 grid grid-cols-2 gap-3 md:grid-cols-3">
           {[["Чакащи одобрение", records.filter(r => r.status === "draft").length], ["Публикувани", records.filter(r => r.status === "published").length],
-          ["Отхвърлени", records.filter(r => r.status === "rejected").length], ["Автоматично публикувани", "0"]].map(([name,value]) =>
+          ["Автоматично публикувани", "0"]].map(([name,value]) =>
             <div key={name} className="rounded-2xl border border-white/10 bg-[#101818] p-4">
               <div className="text-3xl font-black text-lime-300">{value}</div><div className="mt-1 text-xs text-white/50">{name}</div>
             </div>)}
@@ -141,8 +176,8 @@ export default function AdminBoard({ owner }: { owner: string }) {
         {error && <div role="alert" className="mt-5 rounded-xl border border-red-400/30 bg-red-950/40 p-4 text-sm text-red-200">{error}</div>}
         {success && <div role="status" className="mt-5 rounded-xl border border-lime-400/20 bg-lime-900/20 p-4 text-sm text-lime-200">{success}</div>}
         {showForm && <section className="mt-7 rounded-3xl border border-lime-400/25 bg-[#111a1a] p-4 sm:p-7">
-          <h2 className="text-xl font-bold">{editId ? "Редакция на чернова" : "Нова чернова"}</h2>
-          <p className="mt-1 text-sm text-white/50">Записът остава скрит, докато не натиснеш „Одобри и публикувай“.</p>
+          <h2 className="text-xl font-bold">{editId ? "Редакция на талон" : "Нова чернова"}</h2>
+          <p className="mt-1 text-sm text-white/50">Редакцията запазва текущия статус на талона. Новите чернови изискват одобрение.</p>
           <div className="mt-5 grid gap-4 sm:grid-cols-2">
             <label className="grid gap-2"><span className={label}>Вид</span><select disabled={Boolean(editId)} className={field} value={form.kind} onChange={e => setForm(emptyForm(e.target.value as "prediction" | "result"))}><option value="prediction">Прогноза</option><option value="result">Проверен резултат</option></select></label>
             <label className="grid gap-2"><span className={label}>Заглавие</span><input className={field} value={form.title} onChange={e => update({ title: e.target.value })} placeholder="BET STRIKE — 14 ноември" /></label>
@@ -195,13 +230,13 @@ export default function AdminBoard({ owner }: { owner: string }) {
           <div className="mt-6 flex flex-wrap gap-3"><button disabled={Boolean(busy)} className="rounded-xl bg-lime-400 px-5 py-3 text-sm font-bold text-black disabled:opacity-40" onClick={submit}>{busy==="save"?"Запазване...":"Запази като чернова"}</button><button className="rounded-xl border border-white/20 px-5 py-3 text-sm" onClick={()=>{setShowForm(false);setEditId(null)}}>Отказ</button></div>
         </section>}
         <div className="mt-9 flex flex-wrap gap-2 border-b border-white/10 pb-4">
-          {[["draft","Чакащи одобрение"],["published","Публикувани"],["rejected","Отхвърлени"]].map(([value,name]) =>
+          {visibleTabs.map(([value,name]) =>
             <button key={value} onClick={()=>setTab(value)} className={"rounded-full px-4 py-2 text-sm "+(tab===value?"bg-lime-400 font-bold text-black":"bg-[#162020] text-white/60 hover:text-white")}>{name} · {records.filter(r=>r.status===value).length}</button>)}
           <button className="ml-auto text-xs text-white/50 underline underline-offset-4" onClick={()=>void refresh()}>Обнови</button>
         </div>
         {loading ? <p className="mt-8 text-white/50">Зареждане...</p> : !recordsByStatus.length ? <div className="mt-7 rounded-2xl border border-dashed border-white/15 p-10 text-center"><div className="text-3xl">◎</div><h2 className="mt-3 text-lg font-bold">Няма записи в тази категория</h2><p className="mt-1 text-sm text-white/45">AI черновите ще се показват тук след свързване на редакционния плъгин.</p></div> :
           <div className="mt-5 grid gap-4">{recordsByStatus.map(r=><article key={r.id} className="rounded-2xl border border-white/10 bg-[#101818] p-5">
-            <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-wider text-lime-400">{r.kind==="result"?("ПРОВЕРКА НА РЕЗУЛТАТ · "+(records.find(p=>p.id===(r.payload as ResultData).predictionId)?categoryLabel((records.find(p=>p.id===(r.payload as ResultData).predictionId)!.payload as PredictionData).category):"")):((r.payload as PredictionData).category==="elite"?"🎯 CORNER HUNTER":"⚡ BET STRIKE")}</p><h3 className="mt-1 text-xl font-extrabold">{r.title}</h3><p className="mt-1 text-xs text-white/40">Добавено: {bgTime(r.createdAt)} · {r.status==="draft"?"Само за теб":r.status==="published"?"Публикувано":"Отхвърлено"}</p></div><span className={"rounded-full border px-3 py-1 text-xs font-bold "+(r.status==="draft"?"border-amber-400/30 text-amber-200":r.status==="published"?"border-lime-400/30 text-lime-300":"border-white/20 text-white/50")}>{r.status==="draft"?"ЧЕРНОВА":r.status==="published"?"ПУБЛИКУВАНО":"ОТХВЪРЛЕНО"}</span></div>
+            <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-wider text-lime-400">{r.kind==="result"?("ПРОВЕРКА НА РЕЗУЛТАТ · "+(records.find(p=>p.id===(r.payload as ResultData).predictionId)?categoryLabel((records.find(p=>p.id===(r.payload as ResultData).predictionId)!.payload as PredictionData).category):"")):((r.payload as PredictionData).category==="elite"?"🎯 CORNER HUNTER":"⚡ BET STRIKE")}</p><h3 className="mt-1 text-xl font-extrabold">{r.title}</h3><p className="mt-1 text-xs text-white/40">Добавено: {bgTime(r.createdAt)} · {r.status==="draft"?"Само за теб":"Публикувано"}</p></div><span className={"rounded-full border px-3 py-1 text-xs font-bold "+(r.status==="draft"?"border-amber-400/30 text-amber-200":"border-lime-400/30 text-lime-300")}>{r.status==="draft"?"ЧЕРНОВА":"ПУБЛИКУВАНО"}</span></div>
             {r.kind==="prediction" ? <div className="mt-4 space-y-3">{(r.payload as PredictionData).selections?.map((s,i)=><div key={i} className="rounded-xl bg-black/20 p-3 text-sm">
               <div className="flex flex-wrap justify-between gap-2"><b>{s.home} — {s.away}</b><b className="text-lime-300">@{s.odds}</b></div>
               <p className="mt-1 text-white/65">{s.market} · {s.choice}</p>
@@ -217,6 +252,7 @@ export default function AdminBoard({ owner }: { owner: string }) {
             {r.status==="draft" && !!(r.kind==="prediction" ? r.manualApprovalValidation?.length : r.validation?.length) &&
               <div className="mt-4 rounded-xl bg-amber-400/10 px-4 py-3 text-sm text-amber-100"><b>Предупреждения (не блокират твоето одобрение):</b><ul className="mt-2 list-disc space-y-1 pl-5">{(r.kind==="prediction" ? r.manualApprovalValidation || [] : r.validation || []).map((item,i)=><li key={i}>{item}</li>)}</ul></div>}
             {decisionError?.id===r.id && <p role="alert" className="mt-4 rounded-xl border border-red-400/40 bg-red-950/40 p-3 text-sm text-red-200">{decisionError.message}</p>}
+            <div className="mt-4 flex flex-wrap gap-2">{r.kind==='prediction' && r.status==='published' && ['WIN','LOSS','VOID'].map(outcome=><button key={outcome} disabled={Boolean(busy)} className="min-h-11 rounded-lg border border-white/20 px-4 py-2 text-sm font-bold disabled:opacity-40" onClick={()=>void quickResult(r,outcome)}>{outcome}</button>)}{r.status!=='draft' && <button disabled={Boolean(busy)} className="min-h-11 rounded-lg border border-white/20 px-4 py-2 text-sm" onClick={()=>editing(r)}>Редактирай</button>}<button disabled={Boolean(busy)} className="min-h-11 rounded-lg border border-red-400/30 px-4 py-2 text-sm text-red-200" onClick={()=>void remove(r)}>Изтрий</button></div>
             {r.status==="draft" && <div className="mt-5 flex flex-wrap gap-2"><button disabled={Boolean(busy)} className="rounded-lg bg-lime-400 px-4 py-2 text-sm font-bold text-black disabled:cursor-not-allowed disabled:opacity-35" onClick={()=>void decision(r,"publish")}>{busy===r.id?"Публикуване...":"✓ Одобри и публикувай"}</button><button disabled={Boolean(busy)} className="rounded-lg border border-white/20 px-4 py-2 text-sm" onClick={()=>editing(r)}>Редактирай</button><button disabled={Boolean(busy)} className="rounded-lg px-4 py-2 text-sm text-red-300 hover:bg-red-950/40" onClick={()=>void decision(r,"reject")}>Отхвърли</button></div>}
           </article>)}</div>}
         <p className="mt-10 text-center text-xs leading-6 text-white/35">BAZARSPORT · Всички публикувания са с решение на собственика. Няма гарантирана печалба. 18+ · Виртуална статистика.</p>
