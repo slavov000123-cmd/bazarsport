@@ -1,5 +1,5 @@
 // Stable database identifiers; branding is applied only when presenting records.
-export const categoryLabel = (category: string) => category === 'elite' ? '🎯 CORNER HUNTER' : '⚡ BET STRIKE';
+export const categoryLabel = (category: string) => category === 'elite' ? 'CORNER HUNTER' : 'BET STRIKE';
 export function displayBrand(text: string): string {
  return text.replace(/\bQuantBet\s+ELITE\b/gi,'CORNER HUNTER')
   .replace(/\bQuantBet(?:\s+2\.0(?:0)?\b)?/gi,'BET STRIKE')

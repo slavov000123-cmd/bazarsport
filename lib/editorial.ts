@@ -1,3 +1,4 @@
+import type { HistoricalSlip } from "@/lib/historical-results";
 import {sofiaDay} from "@/lib/prediction-views";
 import { presentEntry } from "@/lib/categories";
 import { and, desc, eq, ne } from "drizzle-orm";
@@ -43,6 +44,7 @@ export type ResultPayload = {
   checkedAt: string;
   sources: string[];
   description: string;
+  historical?: HistoricalSlip;
   cornerResults?: { home: number; away: number }[];
   approvalMode?: "owner_confirmation";
   cornerVerificationMethod?: "owner_confirmation" | "recorded_counts";
@@ -54,31 +56,36 @@ export type EntryInput = {
   payload: PredictionPayload | ResultPayload;
 };
 
-export function publicationErrors(input: EntryInput, ownerConfirmsFixtures = false, manualApproval = false): string[] {
+const isOwnerSlip = (match: PredictionSelection) => match.oddsSource === "owner_slip";
+const fixtureIsVerified = (match: PredictionSelection) => match.fixtureVerified && Number.isFinite(Date.parse(match.fixtureCheckedAt || "")) && fixtureSource(match.fixtureSources);
+
+export function publicationErrors(input: EntryInput, ownerConfirmsFixtures = false): string[] {
   const errors: string[] = [];
   if (!input.title?.trim()) errors.push("Заглавието е задължително.");
   if (input.kind === "prediction") {
     const data = input.payload as PredictionPayload;
     if (!["quantbet", "elite"].includes(data.category)) errors.push("Невалидна категория.");
-    if (!manualApproval && !data.analysis?.trim()) errors.push("Добави аргументиран анализ.");
-    if (!manualApproval && !data.risk?.trim()) errors.push("Добави рисковете.");
+    const hasAI = !Array.isArray(data.selections) || data.selections.some(s => !s || !isOwnerSlip(s));
+    if (hasAI && !(typeof data.analysis === "string" && data.analysis.trim())) errors.push("Добави аргументиран анализ.");
+    if (hasAI && !(typeof data.risk === "string" && data.risk.trim())) errors.push("Добави рисковете.");
     if (!Array.isArray(data.selections) || data.selections.length < 1 || data.selections.length > 3) {
       errors.push("Необходими са от 1 до 3 селекции.");
     } else for (const [i, match] of data.selections.entries()) {
       const n = i + 1;
+      if (!match || typeof match !== "object") { errors.push("Невалидна селекция " + n + "."); continue; }
       if (!["home","away","league","market","choice"].every((k) => typeof match[k as keyof PredictionSelection] === "string" && String(match[k as keyof PredictionSelection]).trim())) errors.push("Селекция " + n + ": попълни отбори, лига и пазар.");
       if (!Number.isFinite(match.odds) || match.odds <= 1 || match.odds > 100) errors.push("Селекция " + n + ": невалиден коефициент.");
       const kick = Date.parse(match.kickoff);
       if (!Number.isFinite(kick)) errors.push("Селекция " + n + ": невалиден час.");
       else if (kick <= Date.now()) errors.push("Селекция " + n + ": мачът вече е започнал; не може да бъде публикуван като предстоящ.");
-      const ownerSlip = data.category === "elite" && match.oddsSource === "owner_slip";
+      const ownerSlip = isOwnerSlip(match);
       if (ownerSlip) {
-        if (!manualApproval && !Number.isFinite(Date.parse(match.oddsReceivedAt || ""))) errors.push("Селекция " + n + ": липсва дата и час на получаване на фиша.");
+        if (match.oddsReceivedAt && !Number.isFinite(Date.parse(match.oddsReceivedAt))) errors.push("Селекция " + n + ": невалидна дата или час на получаване на фиша.");
         if (match.slipImage && !/^https:\/\/|^data:image\/(png|jpeg|webp);base64,/.test(match.slipImage)) errors.push("Невалидна снимка на фиша.");
       }
-      if (!manualApproval && !ownerSlip && !Number.isFinite(Date.parse(match.oddsCheckedAt))) errors.push("Селекция " + n + ": липсва час на проверката на коефициента.");
-      if (!manualApproval && !ownerSlip && !independentSources(match.sources)) errors.push("Селекция " + n + ": нужни са два независими източника за коефициента.");
-      if (data.category === "elite" && !manualApproval && !ownerConfirmsFixtures && (!match.fixtureVerified || !Number.isFinite(Date.parse(match.fixtureCheckedAt || "")) || !fixtureSource(match.fixtureSources))) errors.push("Селекция " + n + ": потвърди реалната среща и началния час с надежден източник.");
+      if (!ownerSlip && !Number.isFinite(Date.parse(match.oddsCheckedAt))) errors.push("Селекция " + n + ": липсва час на проверката на коефициента.");
+      if (!ownerSlip && !independentSources(match.sources)) errors.push("Селекция " + n + ": нужни са два независими източника за коефициента.");
+      if (data.category === "elite" && !(ownerSlip && ownerConfirmsFixtures) && !fixtureIsVerified(match)) errors.push("Селекция " + n + ": потвърди реалната среща и началния час с надежден източник.");
       if (data.category === "elite" && (!/3[- ]?(?:way|посочен)|трипосочен/i.test(match.market) || match.choice !== "W1")) errors.push("CORNER HUNTER изисква 3-way W1; равенството по корнери 1П е LOSS.");
       if (data.category === "elite" && (!/корнер|corner/i.test(match.market) || !/първ|1п|1h/i.test(match.market))) {
         errors.push("CORNER HUNTER допуска само корнери за първото полувреме.");
@@ -93,6 +100,12 @@ export function publicationErrors(input: EntryInput, ownerConfirmsFixtures = fal
     if (!data.description?.trim()) errors.push("Добави описание на проверката.");
   } else errors.push("Невалиден тип.");
   return errors;
+}
+
+// This is the approval the admin button and owner-confirmed API both perform.
+// A click confirms fixtures only for selections explicitly supplied by the owner.
+export function approvalErrors(input: EntryInput): string[] {
+  return publicationErrors(input, input.kind === "prediction");
 }
 
 function fixtureSource(values: unknown): boolean {
@@ -122,9 +135,10 @@ export async function readEntries(status?: string) {
   return rows.map((r) => presentEntry({ ...r, payload: JSON.parse(r.payload) }));
 }
 
-function validateStoredInput(input: EntryInput) {
+export function validateStoredInput(input: EntryInput) {
  if (!input || !["prediction","result"].includes(input.kind) || typeof input.title!=="string" || !input.title.trim() || !input.payload || typeof input.payload!=="object") throw Error("Невалиден формат на черновата.");
  if (JSON.stringify(input).length > 2_100_000) throw Error("Черновата е прекалено голяма.");
+ if (input.kind === "result" && "historical" in input.payload) throw Error("Използвай формата за исторически резултат.");
  if (input.kind === "prediction") {
   const selections=(input.payload as PredictionPayload).selections;
   if (!Array.isArray(selections) || !selections.length || selections.length>3 || selections.some(s=>!s || typeof s!=="object")) throw Error("Нужни са от 1 до 3 селекции.");
@@ -145,7 +159,7 @@ export async function createDraft(input: EntryInput, actor: string) {
     createdAt: now, updatedAt: now, createdBy: actor,
   });
   await recordAudit(id, actor, "draft_created");
-  return { id, status: "draft", validation: publicationErrors(input) };
+  return { id, status: "draft", validation: approvalErrors(input) };
 }
 
 export async function editDraft(id: string, input: EntryInput, actor: string) {
@@ -161,21 +175,22 @@ export async function editDraft(id: string, input: EntryInput, actor: string) {
     updatedAt: new Date().toISOString(), revision: original[0].revision + 1,
   }).where(and(eq(entries.id, id), eq(entries.status, "draft")));
   await recordAudit(id, actor, "draft_edited");
-  return { id, validation: publicationErrors(input) };
+  return { id, validation: approvalErrors(input) };
 }
 
-export async function decideDraft(id: string, action: "publish" | "reject", actor: string, ownerConfirmsFixtures = false, manualApproval = false) {
+export async function decideDraft(id: string, action: "publish" | "reject", actor: string, ownerConfirmsFixtures = false, manualApproval = false, expectedKind?: EntryInput["kind"]) {
   const db = getDb();
   const rows = await db.select().from(entries).where(eq(entries.id, id)).limit(1);
   const row = rows[0];
+  if (row && expectedKind && row.kind !== expectedKind) throw Error("Този запис не е прогноза.");
   if (row?.status === "published" && action === "publish") return { id, status: "published" };
   if (!row || row.status !== "draft") throw Error("Черновата не е налична или вече е обработена.");
   const input = { kind: row.kind, title: row.title, payload: JSON.parse(row.payload) } as EntryInput;
+  const canManualApprove = row.kind === "result" && manualApproval === true;
+  let confirmedFixtures = false;
   if (action === "publish") {
-    const canManualApprove = manualApproval === true;
     validateStoredInput(input);
-    const canConfirmFixtures = !canManualApprove && ownerConfirmsFixtures === true && input.kind === "prediction" && (input.payload as PredictionPayload).category === "elite";
-    const errors = canManualApprove ? [] : publicationErrors(input, canConfirmFixtures);
+    const errors = canManualApprove ? [] : (ownerConfirmsFixtures ? approvalErrors(input) : publicationErrors(input));
     if (row.kind === "result") {
       const ref = await db.select().from(entries).where(and(eq(entries.id, row.referenceId || ""), eq(entries.kind, "prediction"), eq(entries.status, "published"))).limit(1);
       if (!ref[0]) errors.push("Резултатът трябва да е свързан с публикувана прогноза.");
@@ -202,28 +217,38 @@ export async function decideDraft(id: string, action: "publish" | "reject", acto
       if (previous.length) errors.push("За тази прогноза вече има публикуван резултат.");
     }
     if (errors.length) throw Error(errors.join(" "));
-    if (canManualApprove && input.kind === "prediction") {
-      (input.payload as PredictionPayload).approvalMode = "owner_unverified";
-    }
     if (canManualApprove && input.kind === "result") {
       const result = input.payload as ResultPayload;
       if (!["WIN", "LOSS", "VOID", "UNVERIFIED"].includes(result.outcome)) throw Error("Избери WIN, LOSS, VOID или UNVERIFIED.");
       result.approvalMode = "owner_confirmation";
     }
-    if (canConfirmFixtures) {
-      const checkedAt = new Date().toISOString();
-      (input.payload as PredictionPayload).selections = (input.payload as PredictionPayload).selections.map(s => ({...s, fixtureVerified:true, fixtureCheckedAt:checkedAt, fixtureVerificationMethod:"owner_confirmation"}));
+    if (ownerConfirmsFixtures && input.kind === "prediction") {
+      const prediction = input.payload as PredictionPayload;
+      if (prediction.category === "elite") {
+        const checkedAt = new Date().toISOString();
+        prediction.selections = prediction.selections.map(s => {
+          if (!isOwnerSlip(s) || fixtureIsVerified(s)) return s;
+          confirmedFixtures = true;
+          return {...s, fixtureVerified:true, fixtureCheckedAt:checkedAt, fixtureVerificationMethod:"owner_confirmation"};
+        });
+      }
     }
   }
   const now = new Date().toISOString();
   const changed = await db.update(entries).set({
     status: action === "publish" ? "published" : "rejected",
-    ...(action === "publish" && (input.kind === "result" || manualApproval === true && input.kind === "prediction" || ownerConfirmsFixtures === true && input.kind === "prediction" && (input.payload as PredictionPayload).category === "elite") ? {payload:JSON.stringify(input.payload)} : {}),
+    ...(action === "publish" && (input.kind === "result" || confirmedFixtures) ? {payload:JSON.stringify(input.payload)} : {}),
     approvedBy: actor, publishedAt: action === "publish" ? now : null,
     updatedAt: now, revision: row.revision + 1,
-  }).where(and(eq(entries.id, id), eq(entries.status, "draft"))).returning({ id: entries.id });
+  }).where(and(eq(entries.id, id), eq(entries.status, "draft"), eq(entries.revision, row.revision))).returning({ id: entries.id });
   if (!changed.length) throw Error("Черновата е променена; обнови екрана.");
-  await recordAudit(id, actor, action === "publish" ? (manualApproval === true && input.kind === "result" ? "result_confirmed_by_owner" : input.kind === "result" && (input.payload as ResultPayload).cornerVerificationMethod === "owner_confirmation" ? "result_confirmed_by_owner_without_corner_counts" : manualApproval === true && input.kind === "prediction" ? "published_by_owner_unverified" : ownerConfirmsFixtures === true && input.kind === "prediction" && (input.payload as PredictionPayload).category === "elite" ? "published_by_owner_with_fixture_confirmation" : "published_by_owner") : "rejected_by_owner");
+  const auditAction = action === "reject" ? "rejected_by_owner"
+    : canManualApprove ? "result_confirmed_by_owner"
+    : input.kind === "result" && (input.payload as ResultPayload).cornerVerificationMethod === "owner_confirmation" ? "result_confirmed_by_owner_without_corner_counts"
+    : confirmedFixtures ? "published_by_owner_with_fixture_confirmation"
+    : input.kind === "prediction" && (input.payload as PredictionPayload).selections.some(isOwnerSlip) ? "published_owner_slip"
+    : "published_by_owner";
+  await recordAudit(id, actor, auditAction);
   return { id, status: action === "publish" ? "published" : "rejected" };
 }
 
@@ -232,15 +257,15 @@ export async function publicReport() {
   const predictions = rows.filter((r) => r.kind === "prediction");
   const results = rows.filter((r) => r.kind === "result");
   const seen=new Set<string>();
-  const completed = results.filter((r) => {const result=r.payload as ResultPayload; if(seen.has(result.predictionId) || !predictions.some(p=>p.id===result.predictionId) || !["WIN","LOSS","VOID"].includes(result.outcome))return false;seen.add(result.predictionId);return true;});
+  const completed = results.filter((r) => {const result=r.payload as ResultPayload; if(seen.has(result.predictionId) || !(result.historical || predictions.some(p=>p.id===result.predictionId)) || !["WIN","LOSS","VOID"].includes(result.outcome))return false;seen.add(result.predictionId);return true;});
   const wins = completed.filter((r) => (r.payload as ResultPayload).outcome === "WIN").length;
   const losses = completed.filter((r) => (r.payload as ResultPayload).outcome === "LOSS").length;
   const voids = completed.filter((r) => (r.payload as ResultPayload).outcome === "VOID").length;
   const net = completed.reduce((sum, r) => {
     const result = r.payload as ResultPayload;
     const parent = predictions.find((p) => p.id === result.predictionId);
-    if (!parent) return sum;
-    return sum + (result.outcome === "WIN" ? combinedOdds(parent.payload as PredictionPayload) - 1 : result.outcome === "LOSS" ? -1 : 0);
+    const odds = result.historical?.totalOdds ?? (parent ? combinedOdds(parent.payload as PredictionPayload) : 1);
+    return sum + (result.outcome === "WIN" ? odds - 1 : result.outcome === "LOSS" ? -1 : 0);
   }, 0);
   const settled = wins + losses;
   return {

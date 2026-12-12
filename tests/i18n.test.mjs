@@ -19,3 +19,24 @@ for(const file of ['app/predictions/PredictionsView.tsx','app/mobile/MobileApp.t
 const src=readFileSync(file,'utf8');for(const match of src.matchAll(/t\("([^"\n]*[А-Яа-я][^"\n]*)"\)/g)) assert.notEqual(t(match[1],'en'),match[1],match[1]);
 }
 console.log('PASS: EN/BG UI coverage, national teams, slip and market templates, unchanged odds and unknown editorial content');
+
+const {translateTeam}=load('i18n');
+for(const [bg,en] of [['Манчестър Сити','Manchester City'],['Челси','Chelsea'],['Селтик','Celtic'],['Леверкузен','Bayer Leverkusen'],['Левски','Levski Sofia'],['ЦСКА','CSKA Sofia'],['Франция','France'],['Хъл Сити','Hull City']]) {
+ assert.equal(translateTeam(bg,'en'),en);assert.equal(translateTeam(bg,'bg'),bg);
+}
+assert.equal(translateTeam('Chelsea','en'),'Chelsea');
+assert.equal(translateTeam('  ЧЕЛСИ  ','en'),'Chelsea');
+assert.equal(translateTeam('Нов отбор','en'),'Nov otbor');
+console.log('PASS: club aliases, national teams, BG preservation and Latin fallback');
+
+assert.equal(translateTeam('Celtic','bg'),'Селтик');
+assert.equal(translateTeam('St Johnstone','bg'),'Сейнт Джонстън');
+assert.equal(translateTeam('Bayer 04 Leverkusen','bg'),'Байер Леверкузен');
+assert.equal(translateTeam('Мидтиланд','en'),'FC Midtjylland');
+assert.equal(translateTeam('Ризеспор','en'),'Çaykur Rizespor');
+const {resultLeague}=load('result-leagues');
+assert.equal(resultLeague('2026-12-05',{home:'Celtic',away:'St Johnstone',league:'Scotland · Premier League'},'bg'),'Шотландия · Премиършип');
+assert.equal(resultLeague('2026-12-06',{home:'Мидтиланд',away:'Силкеборг'},'en'),'Denmark · Superliga');
+assert.equal(resultLeague('2026-12-04',{home:'Спортинг',away:'Маритимо'},'bg'),'Португалия · Примейра лига');
+assert.equal(resultLeague('2026-12-03',{home:'Спортинг',away:'Маритимо'},'bg'),'');
+console.log('PASS: both result languages and date-specific competition metadata');

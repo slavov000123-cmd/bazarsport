@@ -35,3 +35,5 @@ try {
   const timer = setTimeout(() => child.kill('SIGKILL'), 3000);
   timer.unref();
 }
+
+await import('../tests/staging-publication.mjs');

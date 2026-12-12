@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createDraft, publicationErrors, readEntries, type EntryInput, type PredictionPayload } from "@/lib/editorial";
+import { createDraft, approvalErrors, publicationErrors, readEntries, type EntryInput } from "@/lib/editorial";
 import { ownerFromRequest } from "@/lib/owner";
 
 export const dynamic = "force-dynamic";
@@ -9,8 +9,10 @@ export async function GET(request: NextRequest) {
   try {
     const data = await readEntries();
     return NextResponse.json({ entries: data.map(entry => ({
-      ...entry, ownerConfirmationValidation: entry.status === "draft" && entry.kind === "prediction" && (entry.payload as PredictionPayload).category === "elite" ? publicationErrors(entry as EntryInput, true) : null, manualApprovalValidation: entry.status === "draft" && entry.kind === "prediction" ? publicationErrors(entry as EntryInput, false, true) : null, validation: entry.status === "draft" ? publicationErrors(entry as EntryInput) : [],
-    })) });
+      ...entry,
+      validation: entry.status !== "draft" ? [] : entry.kind === "prediction"
+        ? approvalErrors(entry as EntryInput) : publicationErrors(entry as EntryInput),
+    })) }, {headers: {"Cache-Control": "no-store"}});
   }
   catch { return NextResponse.json({ error: "Грешка при зареждане на черновите." }, { status: 500 }); }
 }

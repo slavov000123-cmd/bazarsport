@@ -12,6 +12,7 @@
   "preview_urls": false,
   "vars": {
     "BAZARSPORT_AUTH_MODE": "github-oauth",
+    "GITHUB_AUTH_ORIGIN": "https://bazarsport-staging.slavov000123.workers.dev",
     "GITHUB_OWNER_ID": "334568071"
   },
   "d1_databases": [

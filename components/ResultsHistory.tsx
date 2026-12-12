@@ -1,7 +1,11 @@
 'use client';
+import {translateTeam} from '@/lib/i18n';
 import {useState} from 'react';
 import {useLanguage} from './LanguageProvider';
-import MatchLeague from './MatchLeague';
+import CountryFlag from './CountryFlag';
+import {resultLeague} from '@/lib/result-leagues';
+import {resultTeamCountries} from '@/lib/countries';
+import CategoryMark from '@/components/CategoryMark';
 import {categoryLabel} from '@/lib/categories';
 import {resultHistory,type PublicPrediction,type PublicResult} from '@/lib/prediction-views';
 const colors:Record<string,string>={WIN:'text-lime-300',LOSS:'text-red-300',VOID:'text-amber-300',UNVERIFIED:'text-white/50'};
@@ -26,15 +30,18 @@ export default function ResultsHistory({predictions,results,today}:{predictions:
     </tr></thead>
     {group.slips.map(({prediction:p,result},slipIndex)=>{
      const outcome=result?.payload.outcome || 'UNVERIFIED';
-     const total=p.payload.selections.reduce((a,s)=>a*s.odds,1);
+     const total=result?.payload.historical?.totalOdds ?? p.payload.selections.reduce((a,s)=>a*s.odds,1);
      return <tbody key={p.id} className="border-t border-lime-400/20">
-      <tr className="bg-lime-400/[0.035]"><th colSpan={4} scope="rowgroup" className="px-2 py-1.5 font-normal sm:px-3"><span className="flex flex-wrap justify-between gap-x-2 gap-y-1"><span className="text-xs font-bold tracking-wide text-lime-300">{categoryLabel(p.payload.category)} <span className="font-normal text-white/40">· {slipIndex+1}</span></span><span className="text-xs text-white/60">{en?'Total':'Общ коеф.'} <b className="text-white/85">@{Number.isFinite(total)?total.toFixed(2):'—'}</b></span></span></th></tr>
-      {p.payload.selections.map((s,i)=><tr key={i} className="border-t border-white/[0.07] align-middle">
-       <td className="break-words px-2 py-2 sm:px-3"><span className="font-medium">{t(s.home)} <span className="text-white/35">–</span> {t(s.away)}</span><span className="mt-0.5 hidden text-xs text-white/40 sm:block"><MatchLeague {...s}/></span></td>
-       <td className="break-words px-1 py-2 text-white/70">{p.payload.category==='elite'?(en?'1H corners W1':'1П корнери W1'):t(s.market)+' · '+t(s.choice)}</td>
+      <tr className="bg-lime-400/[0.035]"><th colSpan={4} scope="rowgroup" className="px-2 py-1.5 font-normal sm:px-3"><span className="flex flex-wrap justify-between gap-x-2 gap-y-1"><span className="text-xs font-bold tracking-wide text-lime-300"><CategoryMark category={p.payload.category}/>{categoryLabel(p.payload.category)} <span className="font-normal text-white/40">· {slipIndex+1}</span></span><span className="text-xs text-white/60">{en?'Total':'Общ коеф.'} <b className="text-white/85">{Number.isFinite(total)?total.toFixed(2):'—'}</b></span></span></th></tr>
+      {p.payload.selections.map((s,i)=>{
+       const [home,away]=resultTeamCountries(s.home,s.away,s.homeCountry,s.awayCountry);
+       const league=resultLeague(group.date,s,language);
+       return <tr key={i} className="border-t border-white/[0.07] align-middle">
+       <td className="break-words px-2 py-2 sm:px-3"><span className="font-medium">{home && <><CountryFlag code={home} compact/>{' '} </>}{translateTeam(s.home,language)} <span className="text-white/35">–</span> {away && away!==home && <><CountryFlag code={away} compact/>{' '} </>}{translateTeam(s.away,language)}</span>{league && <span className="mt-0.5 block text-xs text-white/60">{league}</span>}</td>
+       <td className="break-words px-1 py-2 text-white/70">{p.payload.category==='elite'&&!result?.payload.historical?(en?'1H corners W1':'1П корнери W1'):t(s.market)+' · '+t(s.choice)}</td>
        <td className="px-1 py-2 text-center tabular-nums text-lime-200">{Number.isFinite(s.odds)?s.odds.toFixed(2):'—'}</td>
        {i===0&&<td rowSpan={p.payload.selections.length} className={'border-l border-white/10 px-1 py-2 text-center font-bold '+(colors[outcome]||colors.UNVERIFIED)} title={result?.payload.approvalMode==='owner_confirmation'?(en?'Slip result confirmed by owner':'Резултат на талона, потвърден от собственика'):(en?'Result of the entire slip':'Резултат на целия талон')}><span className="sr-only">{en?'Slip result: ':'Резултат на талона: '}</span>{outcome==='UNVERIFIED'?(en?'Pending':'Чака'):outcome}</td>}
-      </tr>)}
+      </tr>;})}
      </tbody>;
     })}
    </table>

@@ -11,13 +11,17 @@ const selection={home:'Home',away:'Away',league:'League',kickoff:new Date(Date.n
 const input={kind:'prediction',title:'Test',payload:{category:'elite',analysis:'Owner selection',risk:'Draw loses',selections:[selection,{...selection,odds:1.51}]}};
 assert.equal(publicationErrors(input).length,0,'ELITE owner slip accepted without odds URLs');
 assert.equal(combinedOdds(input.payload),2.0234);
-for(const change of [{fixtureVerified:false},{fixtureSources:[]},{oddsReceivedAt:''},{choice:'DNB'},{market:'корнери 1П 2-way'},{kickoff:'unknown'}]) {
+for(const change of [{fixtureVerified:false},{fixtureSources:[]},{oddsReceivedAt:'bad-date'},{choice:'DNB'},{market:'корнери 1П 2-way'},{kickoff:'unknown'}]) {
  const changed=structuredClone(input);Object.assign(changed.payload.selections[0],change);assert.ok(publicationErrors(changed).length,JSON.stringify(change));
 }
 const quant=structuredClone(input);quant.payload.category='quantbet';
-assert.ok(publicationErrors(quant).some(e=>e.includes('коефициента')),'QuantBet must not accept slip exemption');
-for(const s of quant.payload.selections){s.sources=['https://a.example/odds','https://b.example/odds'];s.oddsCheckedAt=now;}
-assert.equal(publicationErrors(quant).length,0,'Old QuantBet format still accepted');
+assert.equal(publicationErrors(quant).length,0,'BET STRIKE owner slip accepted without odds URLs');
+for(const s of quant.payload.selections){
+ delete s.oddsSource;
+ s.sources=['https://a.example/odds','https://b.example/odds'];
+ s.oddsCheckedAt=now;
+}
+assert.equal(publicationErrors(quant).length,0,'Old BET STRIKE AI format still accepted');
 const result={kind:'result',title:'Result',payload:{predictionId:'id',outcome:'WIN',checkedAt:now,sources:[],description:'Checked'}};
 assert.ok(publicationErrors(result).length,'Result still requires independent sources');
 console.log('PASS: ELITE slip, fixture gates, W1 market, exact odds, QuantBet regression, result sources');
@@ -83,7 +87,7 @@ assert.ok(publicationErrors(badOdds,true).length,'Owner confirmation cannot bypa
 const wrongMarket=structuredClone(missingFixtures);wrongMarket.payload.selections[0].choice='DNB';
 assert.ok(publicationErrors(wrongMarket,true).length,'Owner confirmation cannot bypass W1');
 const started=structuredClone(missingFixtures);started.payload.selections[0].kickoff='2020-01-01T12:00:00Z';assert.ok(publicationErrors(started,true).length);
-const unverifiedQuant=structuredClone(missingFixtures);unverifiedQuant.payload.category='quantbet';assert.ok(publicationErrors(unverifiedQuant,true).some(e=>e.includes('коефициента')));
+const unverifiedQuant=structuredClone(missingFixtures);unverifiedQuant.payload.category='quantbet';delete unverifiedQuant.payload.selections[0].oddsSource;assert.ok(publicationErrors(unverifiedQuant,true).some(e=>e.includes('коефициента')));
 current={id:'confirm-owner',kind:'prediction',status:'draft',title:missingFixtures.title,payload:JSON.stringify(missingFixtures.payload),revision:1};updates=[];
 context.getDb=()=>({select:()=>({from:()=>({where:()=>({limit:async()=>[current]})})}),update:()=>({set:v=>({where:()=>({returning:async()=>{updates.push(v);return [{id:current.id}];}})})}),insert:()=>({values:async()=>{}})});
 await assert.rejects(context.exports.decideDraft(current.id,'publish','owner'),/среща/);
@@ -93,32 +97,42 @@ const confirmed=JSON.parse(updates[0].payload).selections[0];
 assert.equal(confirmed.fixtureVerificationMethod,'owner_confirmation');assert.equal(confirmed.oddsSource,'owner_slip');assert.equal(confirmed.fixtureVerified,true);assert.ok(confirmed.fixtureCheckedAt);
 console.log('PASS: explicit owner confirmation unblocks only missing fixture checks; provenance recorded; odds, market, kickoff and BET STRIKE gates preserved');
 
-// Manual publication skips optional source and timestamp gates, not basic validity.
-const manual = structuredClone(missingFixtures);
-manual.payload.analysis='';
-manual.payload.risk='';
-for(const selection of manual.payload.selections){
-  selection.oddsSource='independent_urls';
-  selection.sources=[];
-  delete selection.oddsCheckedAt;
-  delete selection.oddsReceivedAt;
+// A legacy manualApproval flag cannot waive any AI price-source rules.
+const {approvalErrors,decideDraft}=context.exports;
+for (const category of ['quantbet','elite']) {
+  const ownerSlip=structuredClone(input);
+  ownerSlip.payload.category=category;
+  ownerSlip.payload.analysis='';
+  ownerSlip.payload.risk='';
+  for(const s of ownerSlip.payload.selections) {
+    delete s.oddsCheckedAt;delete s.oddsReceivedAt;delete s.fixtureSources;
+  }
+  assert.equal(approvalErrors(ownerSlip).length,0,'Owner can approve '+category+' without independent prices or invented timestamps');
+  current={id:'owner-slip',kind:'prediction',status:'draft',title:ownerSlip.title,payload:JSON.stringify(ownerSlip.payload),revision:1};
+  updates=[];
+  await decideDraft(current.id,'publish','owner',true);
+  assert.equal(updates[0].status,'published');
+  for(const sources of [[],['https://a.test/odds','https://www.a.test/duplicate'],['https://a.test/odds','https://b.test/odds']]) {
+    const mixed=structuredClone(input);
+    mixed.payload.category=category;
+    Object.assign(mixed.payload.selections[0],{oddsSource:'independent_urls',oddsCheckedAt:now,sources});
+    current={id:'mixed',kind:'prediction',status:'draft',title:mixed.title,payload:JSON.stringify(mixed.payload),revision:1};
+    updates=[];
+    if(sources.length && sources[1].includes('b.test')){
+      assert.equal(approvalErrors(mixed).length,0);
+      await decideDraft(current.id,'publish','owner',true,true);
+      assert.equal(updates[0].status,'published');
+    } else {
+      assert.ok(approvalErrors(mixed).some(e=>e.includes('два независими')));
+      await assert.rejects(decideDraft(current.id,'publish','owner',true,true),/два независими/);
+      assert.equal(updates.length,0);
+    }
+  }
 }
-assert.ok(publicationErrors(manual).length>0,'Source checks still apply to standard publication');
-assert.equal(publicationErrors(manual,false,true).length,0,'Owner can manually publish without independent sources');
-const manualStarted=structuredClone(manual);
-manualStarted.payload.selections[0].kickoff='2020-01-01T12:00:00Z';
-assert.ok(publicationErrors(manualStarted,false,true).some(e=>e.includes('започнал')),'Manual approval cannot backdate');
-const manualInvalid=structuredClone(manual);
-manualInvalid.payload.selections[0].choice='DNB';
-assert.ok(publicationErrors(manualInvalid,false,true).some(e=>e.includes('3-way')),'Corner Hunter market safety remains');
-assert.ok(publicationErrors(result,false,true).length,'Results remain verified independently');
-current={id:'manual',kind:'prediction',status:'draft',title:manual.title,payload:JSON.stringify(manual.payload),revision:1};
-updates=[];
-await context.exports.decideDraft(current.id,'publish','owner',false,true);
-assert.equal(updates[0].status,'published');
-assert.equal(JSON.parse(updates[0].payload).approvalMode,'owner_unverified');
-console.log('PASS: manual unverified publishing, audit provenance, future kickoff and corner market gates');
-
+const missingAIFixture=structuredClone(input);
+Object.assign(missingAIFixture.payload.selections[0],{oddsSource:'independent_urls',oddsCheckedAt:now,sources:['https://a.test/odds','https://b.test/odds'],fixtureVerified:false});
+assert.ok(approvalErrors(missingAIFixture).some(e=>e.includes('среща')));
+console.log('PASS: both owner-slip categories; mixed slips validate every AI selection; no manual bypass');
 parent.createdBy='private-owner';parent.approvedBy='private-owner';
 const privatePayload=JSON.parse(parent.payload);privatePayload.selections[0].slipImage='data:image/png;base64,c2VjcmV0';parent.payload=JSON.stringify(privatePayload);
 context.getDb=()=>({select:()=>({from:()=>({where:()=>({orderBy:async()=>reportRows})})})});
@@ -129,12 +143,12 @@ assert.equal(publicData.predictions[0].payload.selections[0].slipImage,undefined
 const invalidProtocol=structuredClone(quant);invalidProtocol.payload.selections[0].sources=['javascript://a.example/x','https://b.example/x'];assert.ok(publicationErrors(invalidProtocol).length);
 console.log('PASS: private identity/slip images excluded; non-HTTP sources rejected');
 
-// Explicit admin approval overrides editorial warnings, never invents an outcome.
+// Old matches cannot publish as forecasts; result confirmation stays unchanged.
 context.getDb=()=>({select:()=>({from:()=>({where:()=>{const rows=sequence.shift();return {limit:async()=>rows,then:resolve=>resolve(rows)};}})}),update:()=>({set:v=>({where:()=>({returning:async()=>{updates.push(v);return [{id:current.id}];}})})}),insert:()=>({values:async()=>{}})});
-current={id:'old-pick',kind:'prediction',status:'draft',title:'Old pick',revision:1,payload:JSON.stringify({...manual.payload,selections:manual.payload.selections.map(s=>({...s,kickoff:'2020-01-01T12:00:00Z'}))})};
+current={id:'old-pick',kind:'prediction',status:'draft',title:'Old pick',revision:1,payload:JSON.stringify({...input.payload,selections:input.payload.selections.map(s=>({...s,kickoff:'2020-01-01T12:00:00Z'}))})};
 sequence=[[current]];updates=[];
-await context.exports.decideDraft(current.id,'publish','owner',false,true);
-assert.equal(updates[0].status,'published');
+await assert.rejects(context.exports.decideDraft(current.id,'publish','owner',true,true),/започнал/);
+assert.equal(updates.length,0);
 const ownerResult={predictionId:'parent',outcome:'LOSS',sources:[],checkedAt:'',description:''};
 current={id:'owner-result',kind:'result',status:'draft',title:'Owner result',referenceId:'parent',revision:1,payload:JSON.stringify(ownerResult)};
 sequence=[[current],[parent],[]];updates=[];
@@ -143,4 +157,4 @@ const ownerPublished=JSON.parse(updates[0].payload);
 assert.equal(ownerPublished.outcome,'LOSS');assert.equal(ownerPublished.approvalMode,'owner_confirmation');assert.equal(ownerPublished.cornerResults,undefined);assert.equal(ownerPublished.checkedAt,'');
 sequence=[[{...current,status:'published'}]];updates=[];
 await context.exports.decideDraft(current.id,'publish','owner',false,true);assert.equal(updates.length,0);
-console.log('PASS: explicit owner approval overrides editorial warnings, retains chosen outcome and safely handles repeated clicks');
+console.log('PASS: started predictions stay unpublished; owner result retains chosen outcome and safely handles repeated clicks');
